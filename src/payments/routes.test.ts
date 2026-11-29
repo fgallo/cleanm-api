@@ -31,6 +31,8 @@ type PaymentBody = {
 
 type InvoiceBody = {
   id: string;
+  number: number;
+  job: { id: string };
   totalCents: number;
   paidCents: number;
   amountDueCents: number;
@@ -45,8 +47,21 @@ type InvoiceBody = {
   }>;
 };
 
-// A visit of 150 minutes at $45/h: an invoice of 11250 cents.
-async function createInvoice(): Promise<InvoiceBody> {
+// A job as these tests read it: what it says of its invoice.
+type JobBody = {
+  id: string;
+  invoice: {
+    id: string;
+    number: number;
+    paidCents: number;
+    amountDueCents: number;
+    paid: boolean;
+    paymentMethods: string[];
+  } | null;
+};
+
+// A visit of 150 minutes at $45/h.
+async function createJob(scheduledDate = "2026-10-14"): Promise<string> {
   const client = await api.post<{ id: string }>("/clients", {
     name: "Jane Doe",
   });
@@ -56,17 +71,30 @@ async function createInvoice(): Promise<InvoiceBody> {
   );
   const job = await api.post<{ id: string }>("/jobs", {
     propertyId: property.body.id,
-    scheduledDate: "2026-10-14",
+    scheduledDate,
     startTime: "09:00",
     durationMinutes: 150,
     serviceType: "regular",
     hourlyRateCents: 4500,
   });
+  expect(job.status).toBe(201);
+  return job.body.id;
+}
+
+// The invoice of such a visit: 11250 cents.
+async function createInvoice(scheduledDate?: string): Promise<InvoiceBody> {
   const invoice = await api.post<InvoiceBody>("/invoices", {
-    jobId: job.body.id,
+    jobId: await createJob(scheduledDate),
   });
   expect(invoice.status).toBe(201);
   return invoice.body;
+}
+
+// What the job of an invoice says of it.
+async function invoiceOnJob(invoice: InvoiceBody): Promise<JobBody["invoice"]> {
+  const res = await api.get<JobBody>(`/jobs/${invoice.job.id}`);
+  expect(res.status).toBe(200);
+  return res.body.invoice;
 }
 
 async function createPayment(
@@ -513,5 +541,116 @@ describe("a paid invoice", () => {
     });
     expect(again.status).toBe(200);
     expect(again.body).toMatchObject({ totalCents: 10125, locked: false });
+  });
+});
+
+describe("jobs and the payments of their invoice", () => {
+  it("says on the job what came in for its invoice, and how", async () => {
+    const invoice = await createInvoice();
+    const summary = { id: invoice.id, number: invoice.number };
+    expect(await invoiceOnJob(invoice)).toEqual({
+      ...summary,
+      paidCents: 0,
+      amountDueCents: 11250,
+      paid: false,
+      paymentMethods: [],
+    });
+
+    // Two by the same method: it is named once.
+    await createPayment(invoice.id, { amountCents: 3000 });
+    await createPayment(invoice.id, { amountCents: 2000 });
+    expect(await invoiceOnJob(invoice)).toEqual({
+      ...summary,
+      paidCents: 5000,
+      amountDueCents: 6250,
+      paid: false,
+      paymentMethods: ["e_transfer"],
+    });
+
+    const cash = await createPayment(invoice.id, {
+      method: "cash",
+      amountCents: 6250,
+    });
+    expect(await invoiceOnJob(invoice)).toEqual({
+      ...summary,
+      paidCents: 11250,
+      amountDueCents: 0,
+      paid: true,
+      paymentMethods: ["cash", "e_transfer"],
+    });
+
+    await api.delete(`/payments/${cash.id}`);
+    expect(await invoiceOnJob(invoice)).toEqual({
+      ...summary,
+      paidCents: 5000,
+      amountDueCents: 6250,
+      paid: false,
+      paymentMethods: ["e_transfer"],
+    });
+  });
+
+  it("gives each job of a list its own invoice", async () => {
+    const day = "2026-10-21";
+    const paid = await createInvoice(day);
+    await createPayment(paid.id, { method: "cash", amountCents: 11250 });
+    const partlyPaid = await createInvoice(day);
+    await createPayment(partlyPaid.id, { amountCents: 5000 });
+    const unpaid = await createInvoice(day);
+    const notInvoiced = await createJob(day);
+
+    const list = await api.get<JobBody[]>(`/jobs?from=${day}&to=${day}`);
+
+    expect(list.status).toBe(200);
+    expect(list.body).toHaveLength(4);
+    const invoiceOf = new Map(list.body.map((job) => [job.id, job.invoice]));
+    expect(invoiceOf.get(paid.job.id)).toEqual({
+      id: paid.id,
+      number: paid.number,
+      paidCents: 11250,
+      amountDueCents: 0,
+      paid: true,
+      paymentMethods: ["cash"],
+    });
+    expect(invoiceOf.get(partlyPaid.job.id)).toEqual({
+      id: partlyPaid.id,
+      number: partlyPaid.number,
+      paidCents: 5000,
+      amountDueCents: 6250,
+      paid: false,
+      paymentMethods: ["e_transfer"],
+    });
+    expect(invoiceOf.get(unpaid.job.id)).toEqual({
+      id: unpaid.id,
+      number: unpaid.number,
+      paidCents: 0,
+      amountDueCents: 11250,
+      paid: false,
+      paymentMethods: [],
+    });
+    expect(invoiceOf.get(notInvoiced)).toBeNull();
+  });
+
+  it("says what the invoice says once it was edited below what was paid", async () => {
+    const invoice = await createInvoice();
+    await createPayment(invoice.id, { amountCents: 6000 });
+    await api.patch(`/invoices/${invoice.id}`, { fixedPriceCents: 5000 });
+
+    expect(await invoiceOnJob(invoice)).toMatchObject({
+      paidCents: 6000,
+      amountDueCents: -1000,
+      paid: true,
+    });
+  });
+
+  it("is paid on the job too when there is nothing to pay", async () => {
+    const invoice = await createInvoice();
+    await api.patch(`/invoices/${invoice.id}`, { discountBasisPoints: 10000 });
+
+    expect(await invoiceOnJob(invoice)).toMatchObject({
+      paidCents: 0,
+      amountDueCents: 0,
+      paid: true,
+      paymentMethods: [],
+    });
   });
 });
