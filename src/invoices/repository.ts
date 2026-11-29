@@ -94,6 +94,20 @@ export type Invoice = {
   updatedAt: Date;
 };
 
+// An invoice as its job reads it: enough to link to it and to say whether it
+// was paid, without a request per job. The amounts are the invoice's own
+// (see Invoice), so the two never disagree.
+export type InvoiceSummary = {
+  id: string;
+  number: number;
+  paidCents: number;
+  amountDueCents: number;
+  paid: boolean;
+  // How it was paid: the methods of its payments, each once, in alphabetical
+  // order. Empty while nothing came in.
+  paymentMethods: PaymentMethod[];
+};
+
 export type NewInvoice = {
   jobId: string;
   issueDate: string;
@@ -188,6 +202,12 @@ const assignments = (sources: Sources) =>
     .map(([column, source]) => `${column} = ${source}`)
     .join(", ");
 
+// What the payments of an invoice come to, over `amountJoins` below: an
+// invoice is paid once they cover its total (project brief, design rule 3).
+// Written once, for the invoice and for what its job says of it.
+const amountDue = "total.total_cents - paid.paid_cents";
+const isPaid = "paid.paid_cents >= total.total_cents";
+
 // Every read joins the job and its property, for the state of the visit and
 // the ids to link to. Who the invoice bills and who issues it come from the
 // invoice's own columns.
@@ -213,9 +233,9 @@ const columns = `
   amounts.tax_cents AS "taxCents",
   total.total_cents AS "totalCents",
   paid.paid_cents AS "paidCents",
-  total.total_cents - paid.paid_cents AS "amountDueCents",
-  paid.paid_cents >= total.total_cents AS paid,
-  (paid.paid_cents > 0 AND paid.paid_cents >= total.total_cents) AS locked,
+  ${amountDue} AS "amountDueCents",
+  ${isPaid} AS paid,
+  (paid.paid_cents > 0 AND ${isPaid}) AS locked,
   paid.payments,
   i.notes,
   json_build_object(
@@ -301,11 +321,34 @@ export const amountJoins = `
           ORDER BY py.paid_on, py.created_at
         ),
         '[]'
-      ) AS payments
+      ) AS payments,
+      COALESCE(json_agg(DISTINCT py.method ORDER BY py.method), '[]')
+        AS methods
     FROM payments py
     WHERE py.organization_id = i.organization_id AND py.invoice_id = i.id
   ) paid
 `;
+
+// A join that gives the job aliased `job` its invoice as
+// `invoiced.invoice`, an InvoiceSummary, null while the job has none. At
+// most one row: a job has one invoice. The amounts are worked out by the
+// joins of the invoice itself, only for the jobs that have one.
+export function invoiceSummaryJoin(job: string): string {
+  return `
+    LEFT JOIN LATERAL (
+      SELECT json_build_object(
+        'id', i.id,
+        'number', i.number,
+        'paidCents', paid.paid_cents,
+        'amountDueCents', ${amountDue},
+        'paid', ${isPaid},
+        'paymentMethods', paid.methods
+      ) AS invoice
+      FROM invoices i ${amountJoins}
+      WHERE i.organization_id = ${job}.organization_id
+        AND i.job_id = ${job}.id
+    ) invoiced ON true`;
+}
 
 const joins = `
   JOIN jobs j

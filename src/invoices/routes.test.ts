@@ -54,7 +54,14 @@ type InvoiceBody = {
 type JobBody = {
   id: string;
   durationMinutes: number;
-  invoice: { id: string; number: number } | null;
+  invoice: {
+    id: string;
+    number: number;
+    paidCents: number;
+    amountDueCents: number;
+    paid: boolean;
+    paymentMethods: string[];
+  } | null;
 };
 
 const noTax = { taxName: null, taxRateBasisPoints: 0 };
@@ -1048,7 +1055,15 @@ describe("jobs and their invoice", () => {
       "/jobs?from=2026-10-14&to=2026-10-14",
     );
 
-    const expected = { id: invoice.id, number: invoice.number };
+    // Nothing came in for it yet; src/payments/routes.test.ts pays it.
+    const expected = {
+      id: invoice.id,
+      number: invoice.number,
+      paidCents: 0,
+      amountDueCents: invoice.totalCents,
+      paid: false,
+      paymentMethods: [],
+    };
     expect(one.body.invoice).toEqual(expected);
     expect(list.body.map((j) => j.invoice)).toEqual([expected]);
   });
