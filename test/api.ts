@@ -15,6 +15,7 @@ import {
 import { pool } from "../src/db/pool.ts";
 import { single } from "../src/db/rows.ts";
 import { closeBrowser } from "../src/invoices/pdf/render.ts";
+import * as services from "../src/services/repository.ts";
 
 export type ApiResponse<T> = { status: number; body: T };
 
@@ -33,6 +34,16 @@ export async function createOrganization(): Promise<string> {
   const { id } = single(rows);
   organizationIds.push(id);
   return id;
+}
+
+// A service of the organization, for the jobs created there: every job is
+// of one.
+export async function createService(
+  organizationId: string,
+  name = "Regular cleaning",
+): Promise<string> {
+  const service = await services.createService(organizationId, { name });
+  return service.id;
 }
 
 // The same password for every test user: hashing is slow on purpose.
@@ -64,9 +75,9 @@ export async function createSessionCookie(user: auth.User): Promise<string> {
 }
 
 // In dependency order, because nothing cascades: an invoice with payments, a
-// job with an invoice, and a series, property or helper with jobs cannot be
-// deleted. Deleting the clients then cascades to their properties. Users and
-// their sessions go with the organization.
+// job with an invoice, and a series, property, helper or service with jobs
+// cannot be deleted. Deleting the clients then cascades to their properties.
+// Users and their sessions go with the organization.
 async function deleteData(): Promise<void> {
   const tables = [
     "payments",
@@ -75,6 +86,7 @@ async function deleteData(): Promise<void> {
     "recurring_series",
     "clients",
     "helpers",
+    "services",
   ];
   for (const table of tables) {
     await pool.query(`DELETE FROM ${table} WHERE organization_id = ANY($1)`, [
@@ -99,7 +111,19 @@ export async function startApi() {
   const { port } = server.address() as AddressInfo;
   const baseUrl = `http://localhost:${port}`;
 
-  beforeEach(deleteData);
+  // A test that needs a service and does not care which asks for this one:
+  // the same for the whole test, created when first asked for, since each
+  // test starts with none.
+  let service: Promise<string> | undefined;
+  const serviceId = (): Promise<string> => {
+    service ??= createService(organizationId);
+    return service;
+  };
+
+  beforeEach(async () => {
+    await deleteData();
+    service = undefined;
+  });
 
   afterAll(async () => {
     await new Promise((resolve) => server.close(resolve));
@@ -146,6 +170,7 @@ export async function startApi() {
   return {
     organizationId,
     user,
+    serviceId,
     // For requests the helpers below cannot express, such as a malformed body.
     url: (path: string) => `${baseUrl}${path}`,
     get: <T = unknown>(path: string, options?: RequestOptions) =>
@@ -160,6 +185,8 @@ export async function startApi() {
       body: unknown,
       options?: RequestOptions,
     ) => request<T>("PATCH", path, body, options),
+    put: <T = unknown>(path: string, body: unknown, options?: RequestOptions) =>
+      request<T>("PUT", path, body, options),
     delete: <T = unknown>(path: string, options?: RequestOptions) =>
       request<T>("DELETE", path, undefined, options),
   };

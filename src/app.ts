@@ -17,6 +17,7 @@ import { paymentsRouter } from "./payments/routes.ts";
 import { propertiesRouter } from "./properties/routes.ts";
 import { recurringSeriesRouter } from "./recurring-series/routes.ts";
 import { revenueRouter } from "./revenue/routes.ts";
+import { servicesRouter } from "./services/routes.ts";
 
 export const app = express();
 
@@ -46,6 +47,7 @@ app.use("/clients", clientsRouter);
 app.use(propertiesRouter);
 app.use("/jobs", jobsRouter);
 app.use("/helpers", helpersRouter);
+app.use("/services", servicesRouter);
 app.use("/recurring-series", recurringSeriesRouter);
 app.use("/invoices", invoicesRouter);
 app.use(paymentsRouter);

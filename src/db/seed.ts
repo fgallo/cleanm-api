@@ -3,6 +3,7 @@ import { hashPassword } from "../auth/password.ts";
 import * as auth from "../auth/repository.ts";
 import { passwordSchema } from "../auth/schemas.ts";
 import { requiredEnv } from "../env.ts";
+import * as services from "../services/repository.ts";
 import { pool } from "./pool.ts";
 
 type Organization = { id: string; name: string };
@@ -12,6 +13,15 @@ type Organization = { id: string; name: string };
 const admins = [
   { email: "ana@example.com", name: "Ana Souza" },
   { email: "bruno@example.com", name: "Bruno Lima" },
+];
+
+// What the business offers, in the order its owner picks from: the kinds of
+// cleaning of the first business (project brief, section 3).
+const offered = [
+  "Regular cleaning",
+  "Deep cleaning",
+  "Move-in cleaning",
+  "Move-out cleaning",
 ];
 
 async function seedOrganization(): Promise<Organization> {
@@ -70,8 +80,23 @@ async function seedAdmins(organization: Organization): Promise<void> {
   }
 }
 
+// An organization that was there before the services were (migration 0019)
+// already has them.
+async function seedServices(organization: Organization): Promise<void> {
+  if ((await services.listServices(organization.id)).length > 0) {
+    console.log("services already exist");
+    return;
+  }
+
+  for (const name of offered) {
+    await services.createService(organization.id, { name });
+    console.log(`created service "${name}"`);
+  }
+}
+
 try {
   const organization = await seedOrganization();
+  await seedServices(organization);
   await seedAdmins(organization);
 } finally {
   await pool.end();
