@@ -21,7 +21,7 @@ createdb cleanm_dev
 ```
 
 Configure the environment, apply the migrations, create the development
-organization with its two admin users, and start the server:
+organization with its services and its two admin users, and start the server:
 
 ```sh
 cp .env.example .env   # then choose SEED_ADMIN_PASSWORD
@@ -111,6 +111,12 @@ JSON in and out, camelCase keys. Errors always look like
 | `GET /helpers/:id`                   |                                                     | `200` or `404`                              |
 | `PATCH /helpers/:id`                 | any of `name`, `phone`, `hourlyRateCents`, `active` | `200` or `404`                              |
 | `DELETE /helpers/:id`                |                                                     | `204`, `404` or `409`                       |
+| `GET /services`                      |                                                     | `200` list                                  |
+| `POST /services`                     | `{ name }`                                          | `201` service                               |
+| `PUT /services/order`                | `{ serviceIds }`, see below                         | `200` list or `400`                         |
+| `GET /services/:id`                  |                                                     | `200` or `404`                              |
+| `PATCH /services/:id`                | any of `name`, `active`                             | `200` or `404`                              |
+| `DELETE /services/:id`               |                                                     | `204`, `404` or `409`                       |
 | `GET /recurring-series`              |                                                     | `200` list                                  |
 | `POST /recurring-series`             | series fields, see below                            | `201` series                                |
 | `GET /recurring-series/:id`          |                                                     | `200` or `404`                              |
@@ -198,11 +204,11 @@ curl -X POST localhost:3000/clients/$CLIENT_ID/properties \
 
 A job is a visit to a property on a day of the organization's calendar. The
 list takes an inclusive date range (`from` and `to` as `YYYY-MM-DD`), ordered
-by date and time, and every job comes with its `property`, `client`,
-`helpers` and `invoice` (`null` while it has none) embedded. Job fields:
-`propertyId`, `scheduledDate` (`YYYY-MM-DD`), `startTime` (`HH:MM`),
-`durationMinutes`, `serviceType` (`regular`, `deep`, `move_in`, `move_out`)
-and `hourlyRateCents` are required; `status` (`estimated`, `scheduled`,
+by date and time, and every job comes with its `service`, `property`,
+`client`, `helpers` and `invoice` (`null` while it has none) embedded. Job
+fields: `propertyId`, `scheduledDate` (`YYYY-MM-DD`), `startTime` (`HH:MM`),
+`durationMinutes`, `serviceId` (one of the organization's services, see
+below) and `hourlyRateCents` are required; `status` (`estimated`, `scheduled`,
 `completed`, `cancelled`; default `scheduled`), `fixedPriceCents`, `helpers`,
 `ownerWorks` and `notes` are optional. `priceCents` is derived: the fixed
 price when set, otherwise hourly rate × duration. A `propertyId` that does not exist answers
@@ -219,8 +225,31 @@ once, in alphabetical order (`[]` while nothing came in).
 ```sh
 curl -X POST localhost:3000/jobs \
   -H 'content-type: application/json' \
-  -d '{"propertyId":"'$PROPERTY_ID'","scheduledDate":"2026-10-14","startTime":"09:00","durationMinutes":150,"serviceType":"regular","hourlyRateCents":4500}'
-# {"id":"...","scheduledDate":"2026-10-14","startTime":"09:00:00","durationMinutes":150,"serviceType":"regular","status":"scheduled","hourlyRateCents":4500,"fixedPriceCents":null,"priceCents":11250,"notes":null,"property":{...},"client":{"id":"...","name":"Jane Doe"},"helpers":[],"ownerWorks":true,"people":1,"onSiteMinutes":150,"recurringSeriesId":null,"invoice":null,"createdAt":"...","updatedAt":"..."}
+  -d '{"propertyId":"'$PROPERTY_ID'","scheduledDate":"2026-10-14","startTime":"09:00","durationMinutes":150,"serviceId":"'$SERVICE_ID'","hourlyRateCents":4500}'
+# {"id":"...","scheduledDate":"2026-10-14","startTime":"09:00:00","durationMinutes":150,"service":{"id":"...","name":"Regular cleaning"},"status":"scheduled","hourlyRateCents":4500,"fixedPriceCents":null,"priceCents":11250,"notes":null,"property":{...},"client":{"id":"...","name":"Jane Doe"},"helpers":[],"ownerWorks":true,"people":1,"onSiteMinutes":150,"recurringSeriesId":null,"invoice":null,"createdAt":"...","updatedAt":"..."}
+```
+
+A service is something the business offers, such as "Regular cleaning".
+Every job is of one, and its invoice prints that name as the item unless
+another is given. Each organization has its own list, in the order its owner
+arranged: `POST /services` adds one at the end, and `PUT /services/order`
+takes `serviceIds`, the ids of all of them in the order wanted, and answers
+the list (`400` on `serviceIds` when a service is left out, listed twice or
+not one of the organization's; nothing moves then). A service that a job or
+a series is of cannot be deleted (`409`); one the business no longer offers
+is deactivated with `active: false` instead, which keeps the history and
+stops it from being given to another job. The list includes inactive
+services.
+
+A `serviceId` that does not exist, or a service that is not active, answers
+`400 validation_error` on that field; a job keeps the service it has after
+that service is deactivated. A job reads its service as `{ id, name }`, by
+the name it has now: renaming a service renames it on every job, past ones
+included, and on no invoice, which keeps the item it printed.
+
+```sh
+curl localhost:3000/services
+# [{"id":"...","name":"Regular cleaning","active":true,"createdAt":"...","updatedAt":"..."},...]
 ```
 
 A helper is a person who does the cleaning and can be assigned to jobs. A
@@ -262,7 +291,7 @@ least eight weeks ahead, or as far as the calendar asks for with
 `GET /jobs?to=`. Series fields: `propertyId`, `startDate`, exactly one of
 `everyWeeks` (1 for weekly, 2 for biweekly, 4 for every four weeks, on the
 weekday of `startDate`) or `dayOfMonth` (1 to 31, the last day of shorter
-months), the job template (`startTime`, `durationMinutes`, `serviceType`,
+months), the job template (`startTime`, `durationMinutes`, `serviceId`,
 `hourlyRateCents`, `fixedPriceCents?`, `helpers?`, `ownerWorks?`, `notes?`)
 and an optional `endDate`. The rule and the property cannot change: to change
 the rhythm, end the series with `endDate` and create another one. A series
@@ -272,7 +301,8 @@ generates does.
 Each generated job is edited on its own with `PATCH /jobs/:id`, and the
 series never overwrites that: a `PATCH` on the series changes, in its
 upcoming jobs that are still `scheduled` or `estimated`, only the fields that
-still had the series' previous value. The helpers change together, as one
+still had the series' previous value, the service among them. The helpers
+change together, as one
 field: a job that still had the helpers the series had, each at the same
 rate, gets the ones it has now. Setting `endDate` removes the unrealized
 visits after it, in one step with the change: when one of those visits is
@@ -284,7 +314,7 @@ cancelled; afterwards it answers `409` and `endDate` is the way to stop it.
 ```sh
 curl -X POST localhost:3000/recurring-series \
   -H 'content-type: application/json' \
-  -d '{"propertyId":"'$PROPERTY_ID'","everyWeeks":2,"startDate":"2026-10-13","startTime":"09:00","durationMinutes":150,"serviceType":"regular","hourlyRateCents":4500}'
+  -d '{"propertyId":"'$PROPERTY_ID'","everyWeeks":2,"startDate":"2026-10-13","startTime":"09:00","durationMinutes":150,"serviceId":"'$SERVICE_ID'","hourlyRateCents":4500}'
 # {"id":"...","everyWeeks":2,"dayOfMonth":null,"startDate":"2026-10-13","endDate":null,"generatedUntil":"...","startTime":"09:00:00",...,"property":{...},"client":{...},"helpers":[],"ownerWorks":true,"people":1,"onSiteMinutes":150,"createdAt":"...","updatedAt":"..."}
 ```
 
@@ -301,8 +331,8 @@ then on: editing the job, the client, the property or the organization later
 never changes an invoice. `number` is sequential per organization and
 assigned at creation. Optional on creation: `issueDate` (default: today on
 the organization's calendar), `dueDate` (`null` means due on receipt),
-`item` (what the invoice is for; default: the kind of cleaning, such as
-"Regular cleaning"), `description` (printed next to the item; `null`, the
+`item` (what the invoice is for; default: the name of the job's service,
+such as "Regular cleaning"), `description` (printed next to the item; `null`, the
 default, prints nothing), a discount as either `fixedDiscountCents` or
 `discountBasisPoints` (1000 is 10%; not both) with a `discountDescription`
 printed next to it (such as "Referral for 1 cleaning"), and `notes`.
@@ -349,7 +379,7 @@ layout. Amounts print in Canadian dollars.
 curl -X POST localhost:3000/invoices \
   -H 'content-type: application/json' \
   -d '{"jobId":"'$JOB_ID'"}'
-# {"id":"...","number":1,"issueDate":"2026-10-16","dueDate":null,"description":"Regular cleaning","serviceDate":"2026-10-14","durationMinutes":150,"hourlyRateCents":4500,"fixedPriceCents":null,"subtotalCents":11250,"fixedDiscountCents":null,"discountBasisPoints":null,"discountCents":0,"discountDescription":null,"taxName":null,"taxRateBasisPoints":0,"taxRegistrationNumber":null,"taxCents":0,"totalCents":11250,"paidCents":0,"amountDueCents":11250,"paid":false,"locked":false,"payments":[],"notes":null,"billTo":{"name":"Jane Doe",...},"issuer":{"name":"Maple Leaf Cleaning",...},"job":{"id":"...","scheduledDate":"2026-10-14","status":"scheduled"},"clientId":"...","propertyId":"...","createdAt":"...","updatedAt":"..."}
+# {"id":"...","number":1,"issueDate":"2026-10-16","dueDate":null,"item":"Regular cleaning","description":null,"serviceDate":"2026-10-14","durationMinutes":150,"hourlyRateCents":4500,"fixedPriceCents":null,"subtotalCents":11250,"fixedDiscountCents":null,"discountBasisPoints":null,"discountCents":0,"discountDescription":null,"taxName":null,"taxRateBasisPoints":0,"taxRegistrationNumber":null,"taxCents":0,"totalCents":11250,"paidCents":0,"amountDueCents":11250,"paid":false,"locked":false,"payments":[],"notes":null,"billTo":{"name":"Jane Doe",...},"issuer":{"name":"Maple Leaf Cleaning",...},"job":{"id":"...","scheduledDate":"2026-10-14","status":"scheduled"},"clientId":"...","propertyId":"...","createdAt":"...","updatedAt":"..."}
 ```
 
 A payment is money received for an invoice: `method` (`e_transfer` or
@@ -435,7 +465,7 @@ GitHub's runners) Chrome cannot start its sandbox: set
 | `npm test`               | Runs the tests once against the test database             |
 | `npm run test:watch`     | Runs the tests again when a file changes                  |
 | `npm run db:migrate`     | Applies pending SQL migrations to `DATABASE_URL`          |
-| `npm run db:seed`        | Creates the development organization and prints its id    |
+| `npm run db:seed`        | Creates the development organization, services and admins |
 | `npm run db:seed:sample` | Fills the development organization with invented data     |
 | `npm run pdf:preview`    | Renders a sample invoice to `tmp/` to adjust the layout   |
 
