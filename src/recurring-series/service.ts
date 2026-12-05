@@ -5,6 +5,7 @@ import { assertAssignable } from "../helpers/assignable.ts";
 import { assignmentsOf, sameAssignments } from "../helpers/assigned.ts";
 import { ConflictError, ValidationError } from "../http/errors.ts";
 import * as organizations from "../organizations/repository.ts";
+import { assertOffered } from "../services/offered.ts";
 import { addDays, occurrences } from "./occurrences.ts";
 import * as series from "./repository.ts";
 import type {
@@ -47,6 +48,7 @@ export async function createSeries(
   organizationId: string,
   input: NewRecurringSeries,
 ): Promise<RecurringSeries | undefined> {
+  await assertOffered(organizationId, input.serviceId);
   await assertAssignable(organizationId, input.helpers);
   const created = await series.createSeries(organizationId, input);
   if (created === undefined) {
@@ -65,6 +67,7 @@ export async function updateSeries(
   if (before === undefined) {
     return undefined;
   }
+  await assertOffered(organizationId, patch.serviceId, before.service.id);
   const helpersBefore = assignmentsOf(before.helpers);
   await assertAssignable(
     organizationId,
@@ -127,7 +130,7 @@ function templateChanges(
   const previous: Record<series.TemplateColumn, unknown> = {
     startTime: before.startTime,
     durationMinutes: before.durationMinutes,
-    serviceType: before.serviceType,
+    serviceId: before.service.id,
     hourlyRateCents: before.hourlyRateCents,
     fixedPriceCents: before.fixedPriceCents,
     ownerWorks: before.ownerWorks,

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { createOrganization, startApi } from "../../test/api.ts";
+import { createOrganization, createService, startApi } from "../../test/api.ts";
 import * as clients from "../clients/repository.ts";
 import * as helpers from "../helpers/repository.ts";
 import * as properties from "../properties/repository.ts";
@@ -22,7 +22,7 @@ type JobBody = {
   scheduledDate: string;
   startTime: string;
   durationMinutes: number;
-  serviceType: string;
+  service: { id: string; name: string };
   status: string;
   hourlyRateCents: number;
   fixedPriceCents: number | null;
@@ -76,7 +76,7 @@ async function createJob(
     scheduledDate: "2026-10-14",
     startTime: "09:00",
     durationMinutes: 150,
-    serviceType: "regular",
+    serviceId: await api.serviceId(),
     hourlyRateCents: 4500,
     ...input,
   });
@@ -105,15 +105,16 @@ async function createPropertyElsewhere(): Promise<{
 }
 
 describe("POST /jobs", () => {
-  it("creates a job with the property and client embedded", async () => {
+  it("creates a job with the service, the property and the client embedded", async () => {
     const { clientId, propertyId } = await createProperty();
+    const deep = await createService(api.organizationId, "Deep cleaning");
 
     const res = await api.post("/jobs", {
       propertyId,
       scheduledDate: "2026-10-14",
       startTime: "09:00",
       durationMinutes: 150,
-      serviceType: "deep",
+      serviceId: deep,
       status: "estimated",
       hourlyRateCents: 4500,
       notes: "Bring the ladder",
@@ -125,7 +126,7 @@ describe("POST /jobs", () => {
       scheduledDate: "2026-10-14",
       startTime: "09:00:00",
       durationMinutes: 150,
-      serviceType: "deep",
+      service: { id: deep, name: "Deep cleaning" },
       status: "estimated",
       hourlyRateCents: 4500,
       fixedPriceCents: null,
@@ -202,7 +203,7 @@ describe("POST /jobs", () => {
       scheduledDate: "2026-10-14",
       startTime: "09:00",
       durationMinutes: 150,
-      serviceType: "regular",
+      serviceId: await api.serviceId(),
       hourlyRateCents: 4500,
       helpers: [{ helperId, hourlyRateCents: -1 }],
     });
@@ -222,7 +223,7 @@ describe("POST /jobs", () => {
       scheduledDate: "2026-10-14",
       startTime: "09:00",
       durationMinutes: 150,
-      serviceType: "regular",
+      serviceId: await api.serviceId(),
       hourlyRateCents: 4500,
       helpers: [{ helperId }, { helperId, hourlyRateCents: 2500 }],
     });
@@ -247,7 +248,7 @@ describe("POST /jobs", () => {
       scheduledDate: "2026-10-14",
       startTime: "09:00",
       durationMinutes: 60,
-      serviceType: "regular",
+      serviceId: await api.serviceId(),
       hourlyRateCents: 4500,
     });
 
@@ -276,7 +277,7 @@ describe("POST /jobs", () => {
       scheduledDate: "2026-10-14",
       startTime: "09:00",
       durationMinutes: 60,
-      serviceType: "regular",
+      serviceId: await api.serviceId(),
       hourlyRateCents: 4500,
     });
 
@@ -299,7 +300,7 @@ describe("POST /jobs", () => {
       scheduledDate: "2026-10-14",
       startTime: "09:00",
       durationMinutes: 60,
-      serviceType: "regular",
+      serviceId: await api.serviceId(),
       hourlyRateCents: 4500,
     });
 
@@ -451,7 +452,7 @@ describe("POST /jobs", () => {
       scheduledDate: "2026-10-14",
       startTime: "09:00",
       durationMinutes: 150,
-      serviceType: "regular",
+      serviceId: await api.serviceId(),
       hourlyRateCents: 4500,
     };
 
@@ -491,7 +492,7 @@ describe("POST /jobs", () => {
       scheduledDate: "14/10/2026",
       startTime: "9am",
       durationMinutes: 0,
-      serviceType: "window",
+      serviceId: "window",
       hourlyRateCents: 45.5,
     });
 
@@ -504,9 +505,99 @@ describe("POST /jobs", () => {
           { path: "scheduledDate" },
           { path: "startTime" },
           { path: "durationMinutes" },
-          { path: "serviceType" },
+          { path: "serviceId" },
           { path: "hourlyRateCents" },
         ],
+      },
+    });
+  });
+
+  it("answers 400 without a service", async () => {
+    const { propertyId } = await createProperty();
+
+    const res = await api.post("/jobs", {
+      propertyId,
+      scheduledDate: "2026-10-14",
+      startTime: "09:00",
+      durationMinutes: 60,
+      hourlyRateCents: 4500,
+    });
+
+    expect(res.status).toBe(400);
+    expect(res.body).toMatchObject({
+      error: { issues: [{ path: "serviceId" }] },
+    });
+  });
+
+  it("answers 400 for a service that does not exist", async () => {
+    const { propertyId } = await createProperty();
+
+    const res = await api.post("/jobs", {
+      propertyId,
+      scheduledDate: "2026-10-14",
+      startTime: "09:00",
+      durationMinutes: 60,
+      serviceId: missingId,
+      hourlyRateCents: 4500,
+    });
+
+    expect(res).toEqual({
+      status: 400,
+      body: {
+        error: {
+          code: "validation_error",
+          message: "Invalid request",
+          issues: [{ path: "serviceId", message: "Service not found" }],
+        },
+      },
+    });
+    expect((await api.get("/jobs?from=2026-10-14&to=2026-10-14")).body).toEqual(
+      [],
+    );
+  });
+
+  it("answers 400 for a service of another organization", async () => {
+    const { propertyId } = await createProperty();
+    const serviceId = await createService(await createOrganization());
+
+    const res = await api.post("/jobs", {
+      propertyId,
+      scheduledDate: "2026-10-14",
+      startTime: "09:00",
+      durationMinutes: 60,
+      serviceId,
+      hourlyRateCents: 4500,
+    });
+
+    expect(res.status).toBe(400);
+    expect(res.body).toMatchObject({
+      error: {
+        issues: [{ path: "serviceId", message: "Service not found" }],
+      },
+    });
+  });
+
+  it("answers 400 for a service that is not active", async () => {
+    const { propertyId } = await createProperty();
+    const serviceId = await createService(
+      api.organizationId,
+      "Carpet cleaning",
+    );
+    await api.patch(`/services/${serviceId}`, { active: false });
+
+    const res = await api.post("/jobs", {
+      propertyId,
+      scheduledDate: "2026-10-14",
+      startTime: "09:00",
+      durationMinutes: 60,
+      serviceId,
+      hourlyRateCents: 4500,
+    });
+
+    expect(res.status).toBe(400);
+    expect(res.body).toMatchObject({
+      error: {
+        issues: [{ path: "serviceId", message: "Service is not active" }],
       },
     });
   });
@@ -517,7 +608,7 @@ describe("POST /jobs", () => {
       scheduledDate: "2026-10-14",
       startTime: "09:00",
       durationMinutes: 60,
-      serviceType: "regular",
+      serviceId: await api.serviceId(),
       hourlyRateCents: 4500,
     });
 
@@ -541,7 +632,7 @@ describe("POST /jobs", () => {
       scheduledDate: "2026-10-14",
       startTime: "09:00",
       durationMinutes: 60,
-      serviceType: "regular",
+      serviceId: await api.serviceId(),
       hourlyRateCents: 4500,
     });
 
@@ -613,7 +704,7 @@ describe("GET /jobs", () => {
       scheduledDate: "2026-10-14",
       startTime: "09:00",
       durationMinutes: 60,
-      serviceType: "regular",
+      serviceId: await createService(organizationId),
       hourlyRateCents: 4500,
     });
     expect(job).toBeDefined();
@@ -947,6 +1038,87 @@ describe("PATCH /jobs/:id", () => {
     ]);
   });
 
+  it("changes the service of the job", async () => {
+    const { propertyId } = await createProperty();
+    const job = await createJob(propertyId);
+    const deep = await createService(api.organizationId, "Deep cleaning");
+
+    const res = await api.patch<JobBody>(`/jobs/${job.id}`, {
+      serviceId: deep,
+    });
+
+    expect(job.service).toEqual({
+      id: await api.serviceId(),
+      name: "Regular cleaning",
+    });
+    expect(res.status).toBe(200);
+    expect(res.body.service).toEqual({ id: deep, name: "Deep cleaning" });
+    expect(res.body.updatedAt > job.updatedAt).toBe(true);
+  });
+
+  it("answers 400 for a service that does not exist or is not active", async () => {
+    const { propertyId } = await createProperty();
+    const job = await createJob(propertyId);
+    const retired = await createService(api.organizationId, "Carpet cleaning");
+    await api.patch(`/services/${retired}`, { active: false });
+
+    const unknown = await api.patch(`/jobs/${job.id}`, {
+      serviceId: missingId,
+    });
+    const inactive = await api.patch(`/jobs/${job.id}`, {
+      serviceId: retired,
+    });
+
+    expect(unknown.status).toBe(400);
+    expect(unknown.body).toMatchObject({
+      error: {
+        issues: [{ path: "serviceId", message: "Service not found" }],
+      },
+    });
+    expect(inactive.status).toBe(400);
+    expect(inactive.body).toMatchObject({
+      error: {
+        issues: [{ path: "serviceId", message: "Service is not active" }],
+      },
+    });
+    const after = await api.get<JobBody>(`/jobs/${job.id}`);
+    expect(after.body.service).toEqual(job.service);
+  });
+
+  it("keeps the service of a job after the service is deactivated", async () => {
+    const { propertyId } = await createProperty();
+    const job = await createJob(propertyId);
+    await api.patch(`/services/${job.service.id}`, { active: false });
+
+    // A client that sends every field back sends the service too: the one
+    // the job already is of is not refused.
+    const res = await api.patch<JobBody>(`/jobs/${job.id}`, {
+      serviceId: job.service.id,
+      status: "completed",
+    });
+
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({
+      service: job.service,
+      status: "completed",
+    });
+  });
+
+  it("reads the service by the name it has now", async () => {
+    const { propertyId } = await createProperty();
+    const job = await createJob(propertyId);
+
+    await api.patch(`/services/${job.service.id}`, {
+      name: "Standard cleaning",
+    });
+
+    const after = await api.get<JobBody>(`/jobs/${job.id}`);
+    expect(after.body.service).toEqual({
+      id: job.service.id,
+      name: "Standard cleaning",
+    });
+  });
+
   it("does not accept a new property", async () => {
     const { propertyId } = await createProperty();
     const job = await createJob(propertyId);
@@ -961,9 +1133,13 @@ describe("PATCH /jobs/:id", () => {
       durationMinutes: 60,
     });
     const helpersOnly = await api.patch(`/jobs/${missingId}`, { helpers: [] });
+    const serviceOnly = await api.patch(`/jobs/${missingId}`, {
+      serviceId: await api.serviceId(),
+    });
 
     expect(fields.status).toBe(404);
     expect(helpersOnly.status).toBe(404);
+    expect(serviceOnly.status).toBe(404);
   });
 });
 
@@ -994,5 +1170,36 @@ describe("DELETE /jobs/:id", () => {
     const res = await api.delete(`/jobs/${missingId}`);
 
     expect(res.status).toBe(404);
+  });
+});
+
+describe("DELETE /services/:id", () => {
+  it("answers 409 for the service of a job, and keeps it", async () => {
+    const { propertyId } = await createProperty();
+    const job = await createJob(propertyId);
+
+    const res = await api.delete(`/services/${job.service.id}`);
+
+    expect(res).toEqual({
+      status: 409,
+      body: {
+        error: {
+          code: "conflict",
+          message: "Cannot delete: still referenced by jobs",
+        },
+      },
+    });
+    expect((await api.get(`/services/${job.service.id}`)).status).toBe(200);
+  });
+
+  it("deletes a service once no job is of it", async () => {
+    const { propertyId } = await createProperty();
+    const job = await createJob(propertyId);
+    const deep = await createService(api.organizationId, "Deep cleaning");
+    await api.patch(`/jobs/${job.id}`, { serviceId: deep });
+
+    const res = await api.delete(`/services/${job.service.id}`);
+
+    expect(res.status).toBe(204);
   });
 });

@@ -10,7 +10,6 @@ import {
   unassignOtherHelpers,
 } from "../helpers/assigned.ts";
 import type { AssignedHelper, HelperAssignment } from "../helpers/assigned.ts";
-import type { ServiceType } from "../jobs/repository.ts";
 
 export type RecurringSeries = {
   id: string;
@@ -24,7 +23,8 @@ export type RecurringSeries = {
   // Template of the generated jobs.
   startTime: string; // HH:MM:SS
   durationMinutes: number;
-  serviceType: ServiceType;
+  // The service of the jobs it generates (see Job).
+  service: { id: string; name: string };
   hourlyRateCents: number;
   fixedPriceCents: number | null;
   notes: string | null;
@@ -54,7 +54,7 @@ export type RecurringSeries = {
 export type JobTemplate = {
   startTime: string;
   durationMinutes: number;
-  serviceType: ServiceType;
+  serviceId: string;
   hourlyRateCents: number;
   fixedPriceCents?: number | null;
   helpers?: HelperAssignment[];
@@ -83,7 +83,7 @@ export type RecurringSeriesPatch = Partial<JobTemplate> & {
 export const templateColumns: Record<TemplateColumn, string> = {
   startTime: "start_time",
   durationMinutes: "duration_minutes",
-  serviceType: "service_type",
+  serviceId: "service_id",
   hourlyRateCents: "hourly_rate_cents",
   fixedPriceCents: "fixed_price_cents",
   ownerWorks: "owner_works",
@@ -104,7 +104,7 @@ const columns = `
   s.generated_until AS "generatedUntil",
   s.start_time AS "startTime",
   s.duration_minutes AS "durationMinutes",
-  s.service_type AS "serviceType",
+  json_build_object('id', sv.id, 'name', sv.name) AS service,
   s.hourly_rate_cents AS "hourlyRateCents",
   s.fixed_price_cents AS "fixedPriceCents",
   s.notes,
@@ -128,6 +128,8 @@ const columns = `
 `;
 
 const joins = `
+  JOIN services sv
+    ON sv.organization_id = s.organization_id AND sv.id = s.service_id
   JOIN properties p
     ON p.organization_id = s.organization_id AND p.id = s.property_id
   JOIN clients c
@@ -172,7 +174,7 @@ export async function createSeries(
     `WITH inserted AS (
        INSERT INTO recurring_series (
          organization_id, property_id, every_weeks, day_of_month, start_date,
-         end_date, start_time, duration_minutes, service_type,
+         end_date, start_time, duration_minutes, service_id,
          hourly_rate_cents, fixed_price_cents, notes, owner_works
        )
        SELECT organization_id, id, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
@@ -192,7 +194,7 @@ export async function createSeries(
       input.endDate ?? null,
       input.startTime,
       input.durationMinutes,
-      input.serviceType,
+      input.serviceId,
       input.hourlyRateCents,
       input.fixedPriceCents ?? null,
       input.notes ?? null,
@@ -340,11 +342,11 @@ export async function generateJobs(
      created AS (
        INSERT INTO jobs (
          organization_id, property_id, recurring_series_id, scheduled_date,
-         start_time, duration_minutes, service_type, hourly_rate_cents,
+         start_time, duration_minutes, service_id, hourly_rate_cents,
          fixed_price_cents, notes, owner_works
        )
        SELECT s.organization_id, s.property_id, s.id, d.date, s.start_time,
-              s.duration_minutes, s.service_type, s.hourly_rate_cents,
+              s.duration_minutes, s.service_id, s.hourly_rate_cents,
               s.fixed_price_cents, s.notes, s.owner_works
        FROM claimed s, unnest($5::date[]) AS d(date)
        RETURNING organization_id, id, recurring_series_id

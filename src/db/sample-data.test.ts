@@ -37,6 +37,34 @@ describe("createSampleData", () => {
     expect(series.body).toHaveLength(6);
   });
 
+  it("gives the visits the services of the organization, adding the ones it lacks", async () => {
+    // The organization already offers one of them.
+    const regular = await api.serviceId();
+
+    await createSampleData(api.organizationId);
+    const today = await organizations.today(api.organizationId);
+
+    const services =
+      await api.get<Array<{ id: string; name: string }>>("/services");
+    expect(services.body.map((service) => service.name)).toEqual([
+      "Regular cleaning",
+      "Deep cleaning",
+      "Move-out cleaning",
+    ]);
+    expect(services.body[0]?.id).toBe(regular);
+    const jobs = await jobsBetween(addDays(today, -40), addDays(today, 28));
+    expect(new Set(jobs.map((job) => job.service.name))).toEqual(
+      new Set(["Regular cleaning", "Deep cleaning", "Move-out cleaning"]),
+    );
+    // An invoice prints the service of its visit.
+    const invoices = await api.get<Invoice[]>(
+      `/invoices?from=${addDays(today, -40)}&to=${today}`,
+    );
+    expect(new Set(invoices.body.map((invoice) => invoice.item))).toEqual(
+      new Set(["Regular cleaning", "Deep cleaning", "Move-out cleaning"]),
+    );
+  });
+
   it("settles the visits before today and schedules at least eight weeks ahead", async () => {
     await createSampleData(api.organizationId);
     const today = await organizations.today(api.organizationId);

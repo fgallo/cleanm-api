@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   createOrganization,
+  createService,
   createSessionCookie,
   startApi,
 } from "../../test/api.ts";
@@ -132,7 +133,7 @@ async function createJob(
     scheduledDate: "2026-10-14",
     startTime: "09:00",
     durationMinutes: 150,
-    serviceType: "regular",
+    serviceId: await api.serviceId(),
     hourlyRateCents: 4500,
     ...input,
   });
@@ -171,7 +172,7 @@ async function createJobElsewhere(): Promise<{
     scheduledDate: "2026-10-14",
     startTime: "09:00",
     durationMinutes: 60,
-    serviceType: "regular",
+    serviceId: await createService(organizationId),
     hourlyRateCents: 4500,
   });
   if (job === undefined) {
@@ -263,18 +264,24 @@ describe("POST /invoices", () => {
     });
   });
 
-  it.each([
-    ["deep", "Deep cleaning"],
-    ["move_in", "Move-in cleaning"],
-    ["move_out", "Move-out cleaning"],
-  ])("names the item of a %s job %s", async (serviceType, item) => {
+  it("names the item after the service of the job, and keeps that name", async () => {
     const { propertyId } = await createProperty();
-    const job = await createJob(propertyId, { serviceType });
+    const serviceId = await createService(
+      api.organizationId,
+      "Move-out cleaning",
+    );
+    const job = await createJob(propertyId, { serviceId });
 
-    expect(await createInvoice(job.id)).toMatchObject({
-      item,
+    const invoice = await createInvoice(job.id);
+    // The service is renamed for the jobs; the invoice is what it printed.
+    await api.patch(`/services/${serviceId}`, { name: "End of lease" });
+
+    expect(invoice).toMatchObject({
+      item: "Move-out cleaning",
       description: null,
     });
+    const after = await api.get<InvoiceBody>(`/invoices/${invoice.id}`);
+    expect(after.body.item).toBe("Move-out cleaning");
   });
 
   it("uses the fixed price of the job when it has one", async () => {

@@ -11,8 +11,8 @@ const invoiceFields = {
   // because in a PATCH either date may be the stored one.
   dueDate: z.iso.date().nullable(),
   serviceDate: z.iso.date(),
-  // What the invoice is for, as it prints: a kind of cleaning or anything
-  // else.
+  // What the invoice is for, as it prints: the name of a service or
+  // anything else.
   item: text(500),
   // Printed next to the item; null prints nothing there.
   description: text(500).nullable(),
@@ -51,7 +51,7 @@ const oneDiscountFormIssue = {
 
 // The pricing comes from the job; the dates, the line, the discount and the
 // notes can be given up front. issueDate defaults to today on the
-// organization's calendar, item to the kind of cleaning.
+// organization's calendar, item to the service of the job.
 export const createInvoiceSchema = z
   .object({
     jobId: z.uuid(),

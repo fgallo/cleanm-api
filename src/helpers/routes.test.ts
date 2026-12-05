@@ -61,7 +61,7 @@ async function createJobOf(
     scheduledDate,
     startTime: "09:00",
     durationMinutes: 60,
-    serviceType: "regular",
+    serviceId: await api.serviceId(),
     hourlyRateCents: 4500,
   });
   expect(job.status).toBe(201);
@@ -354,7 +354,7 @@ describe("DELETE /helpers/:id", () => {
       scheduledDate: "2026-10-14",
       startTime: "09:00",
       durationMinutes: 60,
-      serviceType: "regular",
+      serviceId: await api.serviceId(),
       hourlyRateCents: 4500,
     });
     expect(job.status).toBe(201);
@@ -394,7 +394,7 @@ describe("DELETE /helpers/:id", () => {
       startDate: "2099-01-15",
       startTime: "09:00",
       durationMinutes: 60,
-      serviceType: "regular",
+      serviceId: await api.serviceId(),
       hourlyRateCents: 4500,
     });
     expect(series.status).toBe(201);

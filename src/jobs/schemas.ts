@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import { jobStatuses, serviceTypes } from "./repository.ts";
+import { jobStatuses } from "./repository.ts";
 
 const cents = z.int().min(0);
 const notes = z.string().trim().min(1).max(2000).nullable();
@@ -31,7 +31,8 @@ export const jobTemplate = {
     .int()
     .positive()
     .max(24 * 60),
-  serviceType: z.enum(serviceTypes),
+  // One of the services of the organization, and one it still offers.
+  serviceId: z.uuid(),
   hourlyRateCents: cents,
   // null means the price is hourly rate x duration.
   fixedPriceCents: cents.nullable().optional(),

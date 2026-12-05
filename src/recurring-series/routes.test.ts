@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { startApi } from "../../test/api.ts";
+import { createService, startApi } from "../../test/api.ts";
 import { addDays, occurrences } from "./occurrences.ts";
 import * as repository from "./repository.ts";
 
@@ -38,7 +38,7 @@ type SeriesBody = {
   generatedUntil: string | null;
   startTime: string;
   durationMinutes: number;
-  serviceType: string;
+  service: { id: string; name: string };
   hourlyRateCents: number;
   fixedPriceCents: number | null;
   notes: string | null;
@@ -57,6 +57,7 @@ type JobBody = {
   scheduledDate: string;
   startTime: string;
   durationMinutes: number;
+  service: { id: string; name: string };
   status: string;
   hourlyRateCents: number;
   priceCents: number;
@@ -99,7 +100,7 @@ async function createSeries(input: object = {}): Promise<SeriesBody> {
     startDate: today,
     startTime: "09:00",
     durationMinutes: 120,
-    serviceType: "regular",
+    serviceId: await api.serviceId(),
     hourlyRateCents: 4500,
     ...input,
   });
@@ -139,6 +140,7 @@ describe("POST /recurring-series", () => {
       endDate: null,
       generatedUntil: horizon,
       startTime: "09:00:00",
+      service: { id: await api.serviceId(), name: "Regular cleaning" },
       helpers: [{ helper: { id: helperId, name: "Maria Silva" } }],
       // The owner works on the visits unless the series says otherwise.
       ownerWorks: true,
@@ -154,6 +156,7 @@ describe("POST /recurring-series", () => {
     expect(jobs[0]).toMatchObject({
       startTime: "09:00:00",
       durationMinutes: 120,
+      service: series.service,
       status: "scheduled",
       hourlyRateCents: 4500,
       priceCents: 9000,
@@ -253,7 +256,7 @@ describe("POST /recurring-series", () => {
       startDate: today,
       startTime: "09:00",
       durationMinutes: 120,
-      serviceType: "regular",
+      serviceId: await api.serviceId(),
       hourlyRateCents: 4500,
     });
     const both = await api.post("/recurring-series", {
@@ -263,7 +266,7 @@ describe("POST /recurring-series", () => {
       startDate: today,
       startTime: "09:00",
       durationMinutes: 120,
-      serviceType: "regular",
+      serviceId: await api.serviceId(),
       hourlyRateCents: 4500,
     });
 
@@ -290,7 +293,7 @@ describe("POST /recurring-series", () => {
       endDate: addDays(today, -1),
       startTime: "09:00",
       durationMinutes: 120,
-      serviceType: "regular",
+      serviceId: await api.serviceId(),
       hourlyRateCents: 4500,
     });
 
@@ -307,7 +310,7 @@ describe("POST /recurring-series", () => {
       startDate: today,
       startTime: "09:00",
       durationMinutes: 120,
-      serviceType: "regular",
+      serviceId: await api.serviceId(),
       hourlyRateCents: 4500,
     });
     const helper = await api.post("/recurring-series", {
@@ -317,7 +320,7 @@ describe("POST /recurring-series", () => {
       startDate: today,
       startTime: "09:00",
       durationMinutes: 120,
-      serviceType: "regular",
+      serviceId: await api.serviceId(),
       hourlyRateCents: 4500,
     });
 
@@ -336,7 +339,66 @@ describe("POST /recurring-series", () => {
   });
 });
 
+describe("POST /recurring-series with a service", () => {
+  it("answers 400 for a service that does not exist or is not active", async () => {
+    const retired = await createService(api.organizationId, "Carpet cleaning");
+    await api.patch(`/services/${retired}`, { active: false });
+    const series = {
+      everyWeeks: 1,
+      startDate: today,
+      startTime: "09:00",
+      durationMinutes: 120,
+      hourlyRateCents: 4500,
+    };
+
+    const unknown = await api.post("/recurring-series", {
+      ...series,
+      propertyId: await createProperty(),
+      serviceId: missingId,
+    });
+    const inactive = await api.post("/recurring-series", {
+      ...series,
+      propertyId: await createProperty(),
+      serviceId: retired,
+    });
+    const none = await api.post("/recurring-series", {
+      ...series,
+      propertyId: await createProperty(),
+    });
+
+    expect(unknown.status).toBe(400);
+    expect(unknown.body).toMatchObject({
+      error: {
+        issues: [{ path: "serviceId", message: "Service not found" }],
+      },
+    });
+    expect(inactive.status).toBe(400);
+    expect(inactive.body).toMatchObject({
+      error: {
+        issues: [{ path: "serviceId", message: "Service is not active" }],
+      },
+    });
+    expect(none.status).toBe(400);
+    expect(none.body).toMatchObject({
+      error: { issues: [{ path: "serviceId" }] },
+    });
+    expect((await api.get("/recurring-series")).body).toEqual([]);
+  });
+});
+
 describe("GET /jobs with recurring series", () => {
+  it("keeps generating visits of a service deactivated since", async () => {
+    const series = await createSeries({ everyWeeks: 1 });
+    await api.patch(`/services/${series.service.id}`, { active: false });
+
+    const jobs = await jobsUpTo(series.id, addDays(horizon, 14));
+
+    expect(jobs).toHaveLength(11);
+    expect(jobs.every((job) => job.service.id === series.service.id)).toBe(
+      true,
+    );
+  });
+
   it("generates further ahead when the calendar looks past the horizon", async () => {
     const series = await createSeries({ everyWeeks: 4 });
     const farAhead = addDays(today, 120);
@@ -499,6 +561,75 @@ describe("PATCH /recurring-series/:id", () => {
       ["10:00:00", 5000],
       ["10:00:00", 5000],
     ]);
+  });
+
+  it("changes the service of the upcoming jobs that still were of the previous one", async () => {
+    const series = await createSeries({ everyWeeks: 1 });
+    const deep = await createService(api.organizationId, "Deep cleaning");
+    const moveOut = await createService(
+      api.organizationId,
+      "Move-out cleaning",
+    );
+    const [first, second] = await jobsUpTo(series.id, horizon);
+    if (first === undefined || second === undefined) {
+      throw new Error("Expected generated jobs");
+    }
+    // One visit was made a deep cleaning by hand: it stays one.
+    await api.patch(`/jobs/${second.id}`, { serviceId: deep });
+    // One visit already happened: it is left alone.
+    await api.patch(`/jobs/${first.id}`, { status: "completed" });
+
+    const res = await api.patch<SeriesBody>(`/recurring-series/${series.id}`, {
+      serviceId: moveOut,
+    });
+
+    expect(res.status).toBe(200);
+    expect(res.body.service).toEqual({
+      id: moveOut,
+      name: "Move-out cleaning",
+    });
+    const jobs = await jobsUpTo(series.id, horizon);
+    expect(jobs.map((job) => job.service.name)).toEqual([
+      "Regular cleaning", // completed
+      "Deep cleaning", // changed by hand
+      ...Array<string>(7).fill("Move-out cleaning"),
+    ]);
+  });
+
+  it("takes a service deactivated since only when the series already is of it", async () => {
+    const series = await createSeries();
+    const retired = await createService(api.organizationId, "Carpet cleaning");
+    await api.patch(`/services/${series.service.id}`, { active: false });
+    await api.patch(`/services/${retired}`, { active: false });
+
+    const kept = await api.patch<SeriesBody>(`/recurring-series/${series.id}`, {
+      serviceId: series.service.id,
+      notes: "Side door",
+    });
+    const changed = await api.patch(`/recurring-series/${series.id}`, {
+      serviceId: retired,
+    });
+    const unknown = await api.patch(`/recurring-series/${series.id}`, {
+      serviceId: missingId,
+    });
+
+    expect(kept.status).toBe(200);
+    expect(kept.body).toMatchObject({
+      service: series.service,
+      notes: "Side door",
+    });
+    expect(changed.status).toBe(400);
+    expect(changed.body).toMatchObject({
+      error: {
+        issues: [{ path: "serviceId", message: "Service is not active" }],
+      },
+    });
+    expect(unknown.status).toBe(400);
+    expect(unknown.body).toMatchObject({
+      error: {
+        issues: [{ path: "serviceId", message: "Service not found" }],
+      },
+    });
   });
 
   it("takes the owner off the upcoming jobs, and puts the owner back", async () => {
@@ -877,8 +1008,12 @@ describe("DELETE /recurring-series/:id", () => {
     expect(res).toEqual({ status: 204, body: undefined });
     expect((await api.get(`/recurring-series/${series.id}`)).status).toBe(404);
     expect(await jobsOf(series.id)).toEqual([]);
-    // Nothing of the series or of its visits holds the helper any more.
+    // Nothing of the series or of its visits holds the helper any more, or
+    // the service.
     expect((await api.delete(`/helpers/${helperId}`)).status).toBe(204);
+    expect((await api.delete(`/services/${series.service.id}`)).status).toBe(
+      204,
+    );
   });
 
   it("answers 409 once a visit was completed or cancelled", async () => {
@@ -900,5 +1035,25 @@ describe("DELETE /recurring-series/:id", () => {
     const res = await api.delete(`/recurring-series/${missingId}`);
 
     expect(res.status).toBe(404);
+  });
+});
+
+describe("DELETE /services/:id", () => {
+  it("answers 409 for the service of a series, even one with no visits yet", async () => {
+    // Its first visit is past the eight weeks that are generated.
+    const series = await createSeries({ startDate: addDays(today, 100) });
+    expect(await jobsUpTo(series.id, horizon)).toEqual([]);
+
+    const res = await api.delete(`/services/${series.service.id}`);
+
+    expect(res).toEqual({
+      status: 409,
+      body: {
+        error: {
+          code: "conflict",
+          message: "Cannot delete: still referenced by recurring_series",
+        },
+      },
+    });
   });
 });

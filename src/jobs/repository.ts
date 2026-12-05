@@ -12,9 +12,6 @@ import type { AssignedHelper, HelperAssignment } from "../helpers/assigned.ts";
 import { invoiceSummaryJoin } from "../invoices/repository.ts";
 import type { InvoiceSummary } from "../invoices/repository.ts";
 
-export const serviceTypes = ["regular", "deep", "move_in", "move_out"] as const;
-export type ServiceType = (typeof serviceTypes)[number];
-
 export const jobStatuses = [
   "estimated",
   "scheduled",
@@ -30,7 +27,9 @@ export type Job = {
   // The hours of cleaning, which is what the client pays for. How long the
   // job takes at the house depends on who does it: see onSiteMinutes.
   durationMinutes: number;
-  serviceType: ServiceType;
+  // What the job is, one of the services of the organization, by the name
+  // it has now: an invoice keeps the name it printed.
+  service: { id: string; name: string };
   status: JobStatus;
   hourlyRateCents: number;
   // An agreed price; when null, priceCents is hourly rate x duration.
@@ -73,7 +72,7 @@ export type NewJob = {
   scheduledDate: string;
   startTime: string;
   durationMinutes: number;
-  serviceType: ServiceType;
+  serviceId: string;
   status?: JobStatus;
   hourlyRateCents: number;
   fixedPriceCents?: number | null;
@@ -92,7 +91,7 @@ const patchableColumns: Record<Exclude<keyof JobPatch, "helpers">, string> = {
   scheduledDate: "scheduled_date",
   startTime: "start_time",
   durationMinutes: "duration_minutes",
-  serviceType: "service_type",
+  serviceId: "service_id",
   status: "status",
   hourlyRateCents: "hourly_rate_cents",
   fixedPriceCents: "fixed_price_cents",
@@ -100,15 +99,15 @@ const patchableColumns: Record<Exclude<keyof JobPatch, "helpers">, string> = {
   notes: "notes",
 };
 
-// Every read joins the property, its client and the invoice, with what was
-// paid of it, and lists the helpers: the calendar shows them with each job,
-// and a separate request per job would be wasteful.
+// Every read joins the service, the property, its client and the invoice,
+// with what was paid of it, and lists the helpers: the calendar shows them
+// with each job, and a separate request per job would be wasteful.
 const columns = `
   j.id,
   j.scheduled_date AS "scheduledDate",
   j.start_time AS "startTime",
   j.duration_minutes AS "durationMinutes",
-  j.service_type AS "serviceType",
+  json_build_object('id', sv.id, 'name', sv.name) AS service,
   j.status,
   j.hourly_rate_cents AS "hourlyRateCents",
   j.fixed_price_cents AS "fixedPriceCents",
@@ -139,6 +138,8 @@ const columns = `
 `;
 
 const joins = `
+  JOIN services sv
+    ON sv.organization_id = j.organization_id AND sv.id = j.service_id
   JOIN properties p
     ON p.organization_id = j.organization_id AND p.id = j.property_id
   JOIN clients c
@@ -185,7 +186,7 @@ export async function createJob(
     `WITH inserted AS (
        INSERT INTO jobs (
          organization_id, property_id, scheduled_date, start_time,
-         duration_minutes, service_type, status, hourly_rate_cents,
+         duration_minutes, service_id, status, hourly_rate_cents,
          fixed_price_cents, notes, owner_works
        )
        SELECT organization_id, id, $3, $4, $5, $6, COALESCE($7, 'scheduled'),
@@ -202,7 +203,7 @@ export async function createJob(
       input.scheduledDate,
       input.startTime,
       input.durationMinutes,
-      input.serviceType,
+      input.serviceId,
       input.status ?? null,
       input.hourlyRateCents,
       input.fixedPriceCents ?? null,
