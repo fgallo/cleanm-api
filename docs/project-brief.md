@@ -32,7 +32,8 @@ Local layout: all repos side by side under `~/Projects/cleanm/`.
 - Calendar with two views: month, and a more detailed week view.
 - Per day, the list of jobs. Each job shows:
   - client: name, address, notes about the house
-  - service type: regular, deep, move-in, move-out
+  - service: one of the business's own list (regular, deep, move-in and
+    move-out cleaning for the first one)
   - who does it: the helpers assigned, if any, and whether the owner works
     on it
   - hourly rate, hours of cleaning, time at the house, price
@@ -84,11 +85,20 @@ multi-tenant signup and billing.
   (decided 2026-11-14): an invoice whose payments cover its total is locked,
   and the API refuses to edit it. The payments stay editable, and changing
   them is the deliberate way to open the invoice again.
-- Service types are the four of the first business for now (`service_type`
-  on jobs and series: regular, deep, move-in, move-out). Decided on
-  2026-11-16: they become a catalog per organization (roadmap step 8), so
-  that another business offers its own. An invoice keeps the item it
-  printed, so renaming or retiring a service later changes no invoice.
+- What a business offers is its own list (decided 2026-11-16, in the API
+  since 2026-12-04; four types were fixed for everyone until then): a row of
+  `services` per service, named as it prints, and a job and a series are of
+  one (`service_id`). The first business has four: regular, deep, move-in
+  and move-out cleaning. The list has an order, the owner's, sent whole when
+  it changes (`PUT /services/order`). A service no longer offered is
+  deactivated (`active`), not deleted: no other job is given it, and the
+  jobs and series that are of it keep it. A job reads its service by the
+  name it has now, as it reads its client, so a rename shows on past jobs
+  too; an invoice keeps the item it printed, so renaming or retiring a
+  service later changes no invoice. Names may repeat: nothing depends on
+  them. An organization created by hand starts with no services, and
+  `npm run db:seed` gives the development one the four above; who gives a
+  new business its first list is decided with signup.
 - A visit is done by any number of helpers (decided 2026-11-17; a job had at
   most one until then). `job_helpers` has a row per helper of a job, and
   `recurring_series_helpers` the helpers a series generates its jobs with; a
@@ -120,9 +130,9 @@ multi-tenant signup and billing.
 This is a map, not a spec. Tables are implemented one at a time, as each roadmap
 step needs them. Migrations make schema changes cheap.
 
-`organizations`, `users`, `clients`, `properties`, `helpers`, `jobs`,
-`job_helpers`, `recurring_series`, `recurring_series_helpers`, `invoices`,
-`invoice_items`, `payments`
+`organizations`, `users`, `clients`, `properties`, `helpers`, `services`,
+`jobs`, `job_helpers`, `recurring_series`, `recurring_series_helpers`,
+`invoices`, `invoice_items`, `payments`
 
 `properties` holds the address and house details, because one client can have
 more than one property.
@@ -171,8 +181,8 @@ more than one property.
 6. Rows that other rows reference are never deleted in cascade (a property
    with jobs, later a job with an invoice): the API answers `409 conflict`, so
    history is kept. Where a row must still be retired, it gets a flag instead
-   (`helpers.active`). Rows that are part of another go with it: the
-   properties of a client, the helpers assigned to a job.
+   (`helpers.active`, `services.active`). Rows that are part of another go
+   with it: the properties of a client, the helpers assigned to a job.
 7. What already happened does not change because something else was edited
    later (stated on 2026-11-14: invoices are fiscal documents, kept as they
    are for checking and accountability). A record that reads a value kept
@@ -411,7 +421,8 @@ definition of done.
    fixed service types on jobs and recurring series, seeded with the four
    of the first business; the clients list them wherever a service is
    picked, and the list is edited with the organization's settings. After
-   the web client's invoices.
+   the web client's invoices. The API has it since 2026-12-04; the web
+   client follows.
 
 ## 7. Git workflow
 
