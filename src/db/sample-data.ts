@@ -5,11 +5,11 @@
 //
 // Everything goes through the repositories and services, so the data obeys
 // the same rules as the API: series materialize their visits, invoices take
-// the next number and copy the job's price. Dates are relative to today on
-// the organization's calendar, so the calendar is full whenever this runs.
+// the next number, copy the job's price and print its service. Dates are
+// relative to today on the organization's calendar, so the calendar is full
+// whenever this runs.
 import * as clients from "../clients/repository.ts";
 import * as helpers from "../helpers/repository.ts";
-import { defaultItem } from "../invoices/item.ts";
 import * as invoices from "../invoices/repository.ts";
 import * as jobs from "../jobs/repository.ts";
 import type { Job, JobPatch, JobStatus } from "../jobs/repository.ts";
@@ -21,6 +21,7 @@ import type { NewProperty } from "../properties/repository.ts";
 import { addDays } from "../recurring-series/occurrences.ts";
 import type { JobTemplate } from "../recurring-series/repository.ts";
 import * as recurringSeries from "../recurring-series/service.ts";
+import * as services from "../services/repository.ts";
 
 export type SampleDataSummary = {
   clients: number;
@@ -53,6 +54,17 @@ const sampleHelpers = [
 
 type HelperName = (typeof sampleHelpers)[number]["name"];
 
+// What the visits are, by the name of the service: the organization's own
+// where it has one of that name, as the development organization does
+// (`npm run db:seed`), and a new one otherwise.
+const sampleServices = [
+  "Regular cleaning",
+  "Deep cleaning",
+  "Move-out cleaning",
+] as const;
+
+type ServiceName = (typeof sampleServices)[number];
+
 type Weekday =
   "monday" | "tuesday" | "wednesday" | "thursday" | "friday" | "saturday";
 
@@ -79,7 +91,10 @@ type Discount = {
 // one.
 type SampleHelper = HelperName | { name: HelperName; hourlyRateCents: number };
 
-type Template = Omit<JobTemplate, "helpers"> & { helpers?: SampleHelper[] };
+type Template = Omit<JobTemplate, "serviceId" | "helpers"> & {
+  service: ServiceName;
+  helpers?: SampleHelper[];
+};
 
 type SampleSeries = Template & {
   rule: Rule;
@@ -133,7 +148,7 @@ const sampleClients: SampleClient[] = [
           rule: { everyWeeks: 1, weekday: "tuesday", weeksAgo: 12 },
           startTime: "09:00",
           durationMinutes: 150,
-          serviceType: "regular",
+          service: "Regular cleaning",
           hourlyRateCents: 4500,
           helpers: ["Carla Mendes"],
           visits: [
@@ -167,7 +182,7 @@ const sampleClients: SampleClient[] = [
           rule: { everyWeeks: 2, weekday: "thursday", weeksAgo: 12 },
           startTime: "13:00",
           durationMinutes: 180,
-          serviceType: "regular",
+          service: "Regular cleaning",
           hourlyRateCents: 4500,
         },
         jobs: [
@@ -175,7 +190,7 @@ const sampleClients: SampleClient[] = [
             when: { next: "saturday" },
             startTime: "10:00",
             durationMinutes: 120,
-            serviceType: "regular",
+            service: "Regular cleaning",
             hourlyRateCents: 4500,
             notes: "Extra visit before a party",
           },
@@ -200,7 +215,7 @@ const sampleClients: SampleClient[] = [
           rule: { everyWeeks: 4, weekday: "monday", weeksAgo: 12 },
           startTime: "10:00",
           durationMinutes: 240,
-          serviceType: "regular",
+          service: "Regular cleaning",
           hourlyRateCents: 4500,
           fixedPriceCents: 22000,
           helpers: ["Diego Alves", "Carla Mendes"],
@@ -219,7 +234,7 @@ const sampleClients: SampleClient[] = [
             when: -10,
             startTime: "09:00",
             durationMinutes: 300,
-            serviceType: "move_out",
+            service: "Move-out cleaning",
             hourlyRateCents: 5000,
             fixedPriceCents: 38000,
             // The two of them did it without the owner: 2h30 each.
@@ -250,7 +265,7 @@ const sampleClients: SampleClient[] = [
           rule: { dayOfMonth: 14, monthsAgo: 3 },
           startTime: "09:00",
           durationMinutes: 180,
-          serviceType: "regular",
+          service: "Regular cleaning",
           hourlyRateCents: 5000,
           helpers: ["Carla Mendes"],
         },
@@ -274,7 +289,7 @@ const sampleClients: SampleClient[] = [
             when: 9,
             startTime: "08:00",
             durationMinutes: 360,
-            serviceType: "move_out",
+            service: "Move-out cleaning",
             hourlyRateCents: 5000,
             fixedPriceCents: 42000,
             status: "estimated",
@@ -300,7 +315,7 @@ const sampleClients: SampleClient[] = [
           rule: { everyWeeks: 1, weekday: "friday", weeksAgo: 12 },
           startTime: "08:30",
           durationMinutes: 120,
-          serviceType: "regular",
+          service: "Regular cleaning",
           hourlyRateCents: 4500,
           // Diego does these visits without the owner.
           helpers: ["Diego Alves"],
@@ -328,7 +343,7 @@ const sampleClients: SampleClient[] = [
             when: -35,
             startTime: "09:00",
             durationMinutes: 240,
-            serviceType: "deep",
+            service: "Deep cleaning",
             hourlyRateCents: 4500,
             // A deep cleaning pays her more than her usual rate.
             helpers: [{ name: "Carla Mendes", hourlyRateCents: 2500 }],
@@ -341,7 +356,7 @@ const sampleClients: SampleClient[] = [
             when: 21,
             startTime: "09:00",
             durationMinutes: 150,
-            serviceType: "regular",
+            service: "Regular cleaning",
             hourlyRateCents: 4500,
           },
         ],
@@ -367,7 +382,7 @@ const sampleClients: SampleClient[] = [
           },
           startTime: "12:00",
           durationMinutes: 150,
-          serviceType: "regular",
+          service: "Regular cleaning",
           hourlyRateCents: 4800,
           helpers: ["Fatima Noor"],
           notes: "Moved out of the city",
@@ -477,6 +492,7 @@ function created<T>(row: T | undefined, what: string): T {
 // What settling the history needs to know about the rows created.
 type Context = {
   today: string;
+  serviceIds: Map<ServiceName, string>;
   helperIds: Map<HelperName, string>;
   // Per client id: how they pay.
   paysBy: Map<string, PaymentMethod>;
@@ -491,11 +507,20 @@ export async function createSampleData(
 ): Promise<SampleDataSummary> {
   const context: Context = {
     today: await organizations.today(organizationId),
+    serviceIds: new Map(),
     helperIds: new Map(),
     paysBy: new Map(),
     series: new Map(),
     discounts: new Map(),
   };
+
+  const offered = await services.listServices(organizationId);
+  for (const name of sampleServices) {
+    const service =
+      offered.find((one) => one.name === name) ??
+      (await services.createService(organizationId, { name }));
+    context.serviceIds.set(name, service.id);
+  }
 
   for (const helper of sampleHelpers) {
     const row = await helpers.createHelper(organizationId, helper);
@@ -565,11 +590,13 @@ export async function createSampleData(
   };
 }
 
-// The template with the names of its helpers replaced by their ids.
+// The template with the names of its service and of its helpers replaced by
+// their ids.
 function templateOf(template: Template, context: Context): JobTemplate {
-  const { helpers: assigned = [], ...rest } = template;
+  const { service, helpers: assigned = [], ...rest } = template;
   return {
     ...rest,
+    serviceId: created(context.serviceIds.get(service), "service"),
     helpers: assigned.map((helper) => {
       const { name, hourlyRateCents } =
         typeof helper === "string"
@@ -704,7 +731,7 @@ async function invoiceAndPay(
         jobId: job.id,
         issueDate: job.scheduledDate,
         dueDate: addDays(job.scheduledDate, dueDays),
-        item: defaultItem(job.serviceType),
+        item: job.service.name,
         fixedDiscountCents: discount?.fixedCents,
         discountBasisPoints: discount?.basisPoints,
         discountDescription: discount?.description,

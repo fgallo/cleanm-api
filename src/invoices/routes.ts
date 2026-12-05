@@ -7,7 +7,6 @@ import {
 } from "../http/errors.ts";
 import * as jobs from "../jobs/repository.ts";
 import * as organizations from "../organizations/repository.ts";
-import { defaultItem } from "./item.ts";
 import { renderPdf } from "./pdf/render.ts";
 import { invoiceHtml } from "./pdf/template.ts";
 import * as invoices from "./repository.ts";
@@ -51,7 +50,8 @@ invoicesRouter.post("/", async (req, res) => {
     jobId: job.id,
     issueDate,
     dueDate: input.dueDate,
-    item: input.item ?? defaultItem(job.serviceType),
+    // The service by the name it has today, which the invoice keeps.
+    item: input.item ?? job.service.name,
     description: input.description,
     fixedDiscountCents: input.fixedDiscountCents,
     discountBasisPoints: input.discountBasisPoints,

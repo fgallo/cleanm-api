@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { createOrganization, startApi } from "../../test/api.ts";
+import { createOrganization, createService, startApi } from "../../test/api.ts";
 import * as clients from "../clients/repository.ts";
 import * as invoices from "../invoices/repository.ts";
 import * as jobs from "../jobs/repository.ts";
@@ -60,7 +60,7 @@ async function createJob(
     scheduledDate,
     startTime: "09:00",
     durationMinutes: 150,
-    serviceType: "regular",
+    serviceId: await api.serviceId(),
     hourlyRateCents: 4500,
     status: "completed",
     ...input,
@@ -208,7 +208,7 @@ describe("GET /revenue", () => {
       scheduledDate: "2026-10-14",
       startTime: "09:00",
       durationMinutes: 60,
-      serviceType: "regular",
+      serviceId: await createService(organizationId),
       hourlyRateCents: 4500,
       status: "completed",
     });

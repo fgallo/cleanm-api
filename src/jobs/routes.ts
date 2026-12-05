@@ -3,6 +3,7 @@ import { Router } from "express";
 import { assertAssignable } from "../helpers/assignable.ts";
 import { NotFoundError, ValidationError } from "../http/errors.ts";
 import { materialize } from "../recurring-series/service.ts";
+import { assertOffered } from "../services/offered.ts";
 import * as jobs from "./repository.ts";
 import {
   createJobSchema,
@@ -23,6 +24,7 @@ jobsRouter.get("/", async (req, res) => {
 
 jobsRouter.post("/", async (req, res) => {
   const input = createJobSchema.parse(req.body);
+  await assertOffered(res.locals.organizationId, input.serviceId);
   await assertAssignable(res.locals.organizationId, input.helpers);
   const job = await jobs.createJob(res.locals.organizationId, input);
   if (job === undefined) {
@@ -45,12 +47,18 @@ jobsRouter.get("/:id", async (req, res) => {
 jobsRouter.patch("/:id", async (req, res) => {
   const { id } = jobIdSchema.parse(req.params);
   const patch = updateJobSchema.parse(req.body);
-  if (patch.helpers !== undefined) {
-    // The helpers the job has are what the new list is checked against.
+  if (patch.serviceId !== undefined || patch.helpers !== undefined) {
+    // The service and the helpers the job has are what the new ones are
+    // checked against: it keeps them after they are deactivated.
     const current = await jobs.findJob(res.locals.organizationId, id);
     if (current === undefined) {
       throw new NotFoundError("Job not found");
     }
+    await assertOffered(
+      res.locals.organizationId,
+      patch.serviceId,
+      current.service.id,
+    );
     await assertAssignable(
       res.locals.organizationId,
       patch.helpers,

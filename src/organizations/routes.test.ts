@@ -165,7 +165,7 @@ describe("next invoice number", () => {
       scheduledDate: "2026-10-14",
       startTime: "09:00",
       durationMinutes: 60,
-      serviceType: "regular",
+      serviceId: await api.serviceId(),
       hourlyRateCents: 4500,
     });
     const invoice = await api.post<{ id: string; number: number }>(
