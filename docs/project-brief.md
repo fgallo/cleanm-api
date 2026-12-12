@@ -421,8 +421,9 @@ definition of done.
    fixed service types on jobs and recurring series, seeded with the four
    of the first business; the clients list them wherever a service is
    picked, and the list is edited with the organization's settings. After
-   the web client's invoices. The API has it since 2026-12-04; the web
-   client follows.
+   the web client's invoices. The API has it since 2026-12-04 and the web
+   client since 2026-12-11, where the list has a page of its own until the
+   organization's settings have one.
 
 ## 7. Git workflow
 
